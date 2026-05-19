@@ -13,3 +13,7 @@ aiohttp==3.13.5
 python-multipart==0.0.28
 requests==2.33.1
 urllib3==2.7.0
+# ── Azure SDKs ────────────────────────────────────────────────────────────────
+azure-search-documents==11.6.0b9
+azure-core==1.33.0
+openai==1.82.0

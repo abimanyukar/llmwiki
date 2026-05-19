@@ -98,7 +98,34 @@ def main():
     def _get_user_id(ctx):
         return _LOCAL_USER_ID
 
-    register(mcp, _get_user_id, lambda user_id: SqliteVaultFS(user_id))
+    # Wire up Azure AI Search when configured via environment variables
+    from config import settings as mcp_settings
+
+    azure_search_factory = None
+    if (
+        mcp_settings.AZURE_SEARCH_ENABLED
+        and mcp_settings.AZURE_SEARCH_ENDPOINT
+        and mcp_settings.AZURE_OPENAI_ENDPOINT
+    ):
+        from services.azure_search import MCPAzureSearchService
+
+        _azure_svc = MCPAzureSearchService(
+            search_endpoint=mcp_settings.AZURE_SEARCH_ENDPOINT,
+            search_api_key=mcp_settings.AZURE_SEARCH_API_KEY,
+            openai_endpoint=mcp_settings.AZURE_OPENAI_ENDPOINT,
+            openai_api_key=mcp_settings.AZURE_OPENAI_API_KEY,
+            embedding_deployment=mcp_settings.AZURE_OPENAI_EMBEDDING_DEPLOYMENT,
+            openai_api_version=mcp_settings.AZURE_OPENAI_API_VERSION,
+        )
+        azure_search_factory = lambda user_id: _azure_svc
+        logger.info("Azure AI Search enabled — endpoint: %s", mcp_settings.AZURE_SEARCH_ENDPOINT)
+
+    register(
+        mcp,
+        _get_user_id,
+        lambda user_id: SqliteVaultFS(user_id),
+        azure_search_factory=azure_search_factory,
+    )
 
     @mcp.tool(name="ping", description="Test connectivity")
     async def ping() -> str:

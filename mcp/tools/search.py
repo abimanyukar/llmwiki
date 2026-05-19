@@ -1,4 +1,9 @@
-"""Search tool — browse, search, and query references in the knowledge vault."""
+"""Search tool — browse, search, and query references in the knowledge vault.
+
+When Azure AI Search is configured (AZURE_SEARCH_ENABLED=true), the search
+tool uses hybrid vector + BM25 search via Azure AI Foundry embeddings.
+Otherwise it falls back to SQLite FTS5.
+"""
 
 import logging
 from typing import Literal
@@ -81,20 +86,41 @@ class SearchHandler:
 
         return "\n".join(lines)
 
-    async def search_chunks(self, query: str, path: str, tags: list[str] | None, limit: int) -> str:
-        """Full-text search across document chunks."""
+    async def search_chunks(
+        self,
+        query: str,
+        path: str,
+        tags: list[str] | None,
+        limit: int,
+        azure_search_svc=None,
+    ) -> str:
+        """Hybrid or full-text search across document chunks.
+
+        Uses Azure AI Search (vector + BM25) when azure_search_svc is provided,
+        otherwise falls back to SQLite FTS5 via VaultFS.
+        """
         path_filter = self._path_filter_key(path)
 
-        matches = await self.fs.search_chunks(self.kb_id, query, limit, path_filter)
-
-        if tags:
-            tag_set = {t.lower() for t in tags}
-            matches = [m for m in matches if tag_set.issubset({t.lower() for t in (m.get("tags") or [])})]
+        if azure_search_svc is not None:
+            matches = await azure_search_svc.search_chunks(
+                kb_id=self.kb_id,
+                query=query,
+                limit=limit,
+                path_filter=path_filter,
+                tags=tags,
+            )
+        else:
+            matches = await self.fs.search_chunks(self.kb_id, query, limit, path_filter)
+            if tags:
+                tag_set = {t.lower() for t in tags}
+                matches = [m for m in matches if tag_set.issubset({t.lower() for t in (m.get("tags") or [])})]
 
         if not matches:
-            return f"No matches for `{query}` in {self.slug}."
+            backend = "Azure AI Search" if azure_search_svc else "full-text search"
+            return f"No matches for `{query}` in {self.slug} ({backend})."
 
-        lines = [f"**{len(matches)} result(s)** for `{query}`:\n"]
+        backend_label = " [Azure AI Search]" if azure_search_svc else ""
+        lines = [f"**{len(matches)} result(s)** for `{query}`{backend_label}:\n"]
         for m in matches:
             lines.append(self._format_search_result(m, query))
 
@@ -227,7 +253,12 @@ async def _list_all_kbs(fs: VaultFS) -> str:
     return "\n".join(lines)
 
 
-def register(mcp: FastMCP, get_user_id, fs_factory) -> None:
+def register(mcp: FastMCP, get_user_id, fs_factory, azure_search_factory=None) -> None:
+    """Register the search tool.
+
+    azure_search_factory: optional callable(user_id) -> MCPAzureSearchService | None
+    When provided and AZURE_SEARCH_ENABLED, search queries use Azure AI Search.
+    """
 
     @mcp.tool(
         name="search",
@@ -236,7 +267,8 @@ def register(mcp: FastMCP, get_user_id, fs_factory) -> None:
             "Sources (raw documents) live at `/`. Wiki pages (LLM-compiled) live at `/wiki/`.\n\n"
             "Modes:\n"
             "- list: browse files and folders\n"
-            "- search: keyword search across document content (searches chunks for precise results with page numbers)\n"
+            "- search: hybrid semantic + keyword search (Azure AI Search when configured, "
+            "otherwise SQLite FTS5). Returns chunks with page numbers and relevance scores.\n"
             "- references: query the citation/link graph for a document\n\n"
             "References mode examples:\n"
             "- `search(mode=\"references\", path=\"/wiki/concepts/scaling.md\")` — what it cites + what links to it\n"
@@ -273,7 +305,8 @@ def register(mcp: FastMCP, get_user_id, fs_factory) -> None:
         elif mode == "search":
             if not query:
                 return "search mode requires a query."
-            return await handler.search_chunks(query, path, tags, min(limit, MAX_SEARCH))
+            azure_svc = azure_search_factory(user_id) if azure_search_factory else None
+            return await handler.search_chunks(query, path, tags, min(limit, MAX_SEARCH), azure_svc)
         elif mode == "references":
             return await handler.query_references(path, query)
 
